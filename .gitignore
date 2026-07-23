@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# CM Updater specific
+cm_updater/bin/         # rpiboot 클론/빌드 결과물 (setup.bat 실행 후 자동 생성)
+.cm_updater/            # 프로그램 설정 파일 (사용자 홈 디렉토리에 생성)
