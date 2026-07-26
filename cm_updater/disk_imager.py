@@ -127,15 +127,16 @@ def write_image_to_disk(
         )
 
         written = 0
+        cancelled = False
         with open(image_path, "rb") as f:
             while True:
                 if cancel_flag is not None and cancel_flag.is_set():
-                    on_done(False, "사용자가 취소했습니다.")
+                    cancelled = True
                     break
 
                 chunk = f.read(CHUNK_SIZE)
                 if not chunk:
-                    break
+                    break  # EOF -> 정상 완료
 
                 # 섹터 크기 정렬 (마지막 청크가 512바이트 배수가 아닐 경우 패딩)
                 if len(chunk) % SECTOR_SIZE != 0:
@@ -145,12 +146,20 @@ def write_image_to_disk(
                 win32file.WriteFile(disk_handle, chunk)
                 written += len(chunk)
                 on_progress(written, total)
-            else:
-                on_done(True, "이미지 기록이 완료되었습니다.")
 
+        # 캐시에만 남지 않도록 실제 디바이스에 반영 후 핸들 정리
+        if not cancelled:
+            win32file.FlushFileBuffers(disk_handle)
         win32file.CloseHandle(disk_handle)
         for h in volume_handles:
             win32file.CloseHandle(h)
+
+        # 핸들/볼륨 정리까지 끝난 뒤에 결과 통보
+        if cancelled:
+            on_done(False, "사용자가 취소했습니다.")
+        else:
+            mb = written // (1024 * 1024)
+            on_done(True, f"이미지 기록이 완료되었습니다. ({mb}MB 기록)")
 
     except (OSError, pywintypes.error) as e:
         on_done(False, f"오류 발생: {e}")

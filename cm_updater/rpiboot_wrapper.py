@@ -21,6 +21,7 @@ CM 모듈별 옵션:
   - CM3+ 는 구형 부트코드 경로가 필요할 수 있어 `-d <bootfiles_dir>` 옵션으로
     usbboot/msd 폴더를 지정해야 하는 경우가 있음 (레포 버전에 따라 다름)
 """
+import os
 import subprocess
 import threading
 import time
@@ -47,12 +48,23 @@ class RpibootRunner:
         self._stop_flag = False
 
     def _build_args(self) -> list:
+        """공식 시작 메뉴 바로가기와 동일한 방식으로 인자를 구성한다.
+
+        - CM/CM2/CM3 : `rpiboot`            (내장 msd 부트파일 사용)
+        - CM4/CM5    : `rpiboot -d mass-storage-gadget64`
+
+        CM4에서 -d를 생략하면 rpiboot이 빌드 시 박힌 리눅스 기본 경로
+        (/usr/share/rpiboot/mass-storage-gadget64/)를 찾다가 실패한다.
+        ("Cannot open file fixup4.dat") Windows에는 그 경로가 없으므로
+        번들 폴더의 절대 경로를 명시해야 한다.
+        """
         args = [self.rpiboot_path]
-        # CM3+ 계열에서 구형 부트파일 세트가 필요한 경우를 대비한 옵션 자리.
-        # 실제 usbboot 빌드 버전에 따라 -d 옵션 필요 여부가 다르므로
-        # rpiboot.exe --help 결과를 보고 맞춰 조정할 것.
-        if self.cm_module == "CM3+":
-            pass  # 필요 시 args += ["-d", "<legacy_msd_dir>"]
+        base = os.path.dirname(os.path.abspath(self.rpiboot_path))
+
+        if self.cm_module == "CM4":
+            gadget_dir = os.path.join(base, "mass-storage-gadget64")
+            if os.path.isdir(gadget_dir):
+                args += ["-d", gadget_dir]
         return args
 
     def run(self, on_output: Callable[[str], None], on_done: Callable[[BootResult], None]) -> None:
@@ -65,7 +77,13 @@ class RpibootRunner:
             return
 
         args = self._build_args()
+        # 작업 디렉토리는 rpiboot.exe가 있는 폴더로 고정한다.
+        # 공식 시작 메뉴 바로가기도 WorkingDirectory를 설치 폴더로 잡으며,
+        # rpi-mass-storage-gadget64.bat의 `rpiboot -d mass-storage-gadget64`
+        # 처럼 부트파일 디렉토리를 상대경로로 참조하기 때문에 필수다.
+        workdir = os.path.dirname(os.path.abspath(self.rpiboot_path))
         on_output(f"실행: {' '.join(args)}")
+        on_output(f"작업 디렉토리: {workdir}")
 
         try:
             self._process = subprocess.Popen(
@@ -74,6 +92,7 @@ class RpibootRunner:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                cwd=workdir,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except FileNotFoundError:

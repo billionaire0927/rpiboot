@@ -8,7 +8,8 @@ Windows AutoPlay 팝업 없이 프로그램이 바로 점유하여 Win32DiskImag
 
 ### 자동 설정 (권장)
 
-저장소 루트에서 Windows 명령 프롬프트(관리자)를 열고 실행하세요:
+저장소 루트에서 Windows 명령 프롬프트를 **관리자 권한으로** 열고 실행하세요
+(WinUSB 드라이버 설치에 관리자 권한이 필요합니다):
 
 ```
 setup.bat
@@ -16,59 +17,96 @@ setup.bat
 
 이 스크립트가 자동으로:
 - Python 패키지 설치 (pywin32, WMI)
-- rpiboot 저장소 클론
-- CMake로 빌드
-- rpiboot.exe 위치 확인 및 출력
+- usbboot 저장소 클론
+- 공식 설치 프로그램(`win32\rpiboot_setup.exe`) 실행 → **WinUSB 드라이버** 설치
+- 설치된 rpiboot 런타임을 **앱 상대경로(`cm_updater/rpiboot/`)로 복사**하여 번들화
 
-를 수행합니다. **CMake와 Visual Studio 또는 MinGW가 미리 설치되어 있어야 합니다.**
+를 수행합니다.
+
+> **참고:** 공식 raspberrypi/usbboot는 Windows에서 CMake로 빌드하지 않습니다.
+> 저장소 안의 미리 빌드된 공식 설치 프로그램을 사용하며, 이 설치 프로그램은
+> rpiboot.exe와 CM 모듈 인식에 **반드시 필요한 WinUSB 드라이버**를 설치합니다.
+> setup.bat은 여기서 rpiboot 런타임을 앱 폴더로 복사해, 배포 시 앱이
+> 자기완결적으로 동작하도록 만듭니다.
+
+**rpiboot.exe 참조 경로 (main.py 기준 상대경로, 번들):**
+```
+cm_updater/rpiboot/rpiboot.exe
+```
+PyInstaller 등으로 exe 패키징 시에는 실행 파일과 같은 폴더의 `rpiboot/`를 참조합니다.
+
+**배포 시:** `cm_updater/rpiboot/` 폴더를 앱과 함께 포함하면 rpiboot.exe는
+따로 설치할 필요가 없습니다. 다만 **WinUSB 드라이버는 각 대상 PC에서 1회
+설치**해야 합니다(USB 장치 드라이버라 상대경로 번들로 대체 불가). 이때는
+`cm_updater/rpiboot/rpiboot_setup.exe` 또는 원본 설치 프로그램을 실행하세요.
 
 필요한 도구:
-- CMake: https://cmake.org/download/
-- Visual Studio 2022 (또는 MinGW): https://visualstudio.microsoft.com/
-- Git for Windows
+- Git for Windows: https://git-scm.com/download/win
+- Python 3: https://www.python.org/downloads/ (설치 시 "Add python.exe to PATH" 체크)
 
 ### 수동 설정 (선택)
 
 자동 설정 대신 수동으로 진행하려면:
 
-#### 1. rpiboot.exe 빌드
+#### 1. rpiboot.exe + 드라이버 설치
 ```
 git clone --depth=1 https://github.com/raspberrypi/usbboot
-cd usbboot
-mkdir build && cd build
-cmake ..
-cmake --build . --config Release
 ```
-
-빌드 결과물 `rpiboot.exe` 경로를 GUI의 "rpiboot.exe 경로" 필드에 지정하세요.
+클론한 `usbboot\win32\rpiboot_setup.exe`를 실행해 드라이버 설치를 완료하세요.
+설치 후 `C:\Program Files (x86)\Raspberry Pi\` 내용을 이 프로젝트의
+`cm_updater\rpiboot\` 폴더로 복사하세요. 프로그램은 이 상대경로
+(`cm_updater/rpiboot/rpiboot.exe`)를 참조하므로 경로를 따로 지정할 필요가 없습니다.
 
 #### 2. 파이썬 패키지 설치
 ```
-pip install -r cm_updater/requirements.txt
+py -m pip install -r cm_updater/requirements.txt
 ```
 
-(pywin32 설치 후 `python Scripts/pywin32_postinstall.py -install` 필요할 수 있음)
+(pywin32 설치 후 `py -m pywin32_postinstall -install` 필요할 수 있음)
 
 ### 관리자 권한으로 실행
 물리 디스크 raw 접근 및 볼륨 잠금(FSCTL_LOCK_VOLUME)에는 관리자 권한이
 필요합니다. `main.py`를 관리자 권한 명령 프롬프트에서 실행하거나,
 exe로 패키징 시 매니페스트에 `requireAdministrator`를 지정하세요.
 
-## 실행
+## 실행 (개발 모드)
 
 ```
-python main.py
+py main.py
 ```
+관리자 권한이 아니면 자동으로 UAC를 띄워 재실행합니다.
+
+## exe 빌드 / 배포
+
+단일 실행 파일로 패키징하려면 `cm_updater` 폴더에서:
+
+```
+py -m PyInstaller cm_updater.spec
+```
+
+결과: **`dist\CMUpdater.exe`** (단일 파일, 약 64MB)
+
+- `rpiboot/` 런타임(부트파일·cygwin DLL 등) 전체가 exe 안에 번들됩니다.
+  따라서 배포는 **이 exe 파일 하나만** 전달하면 됩니다.
+- 실행 시 관리자 권한을 자동 요청합니다(`uac_admin`, raw 디스크 쓰기에 필수).
+- **대상 PC에는 WinUSB 드라이버만 1회 설치**하면 됩니다(USB 장치 드라이버라
+  exe에 번들해도 자동 설치되지 않음). 드라이버는 usbboot의
+  `win32\rpiboot_setup.exe` 또는 `rpiboot/usb_driver\` 로 설치합니다.
+
+> 빌드 전제: `py -m pip install -r requirements.txt` 로 의존성(PyInstaller 포함)이
+> 설치돼 있고, `cm_updater\rpiboot\` 에 rpiboot 런타임이 채워져 있어야 합니다
+> (없으면 위 "사전 준비" 참고).
 
 ## 흐름
 
-1. CM 모듈(CM3+/CM4) 선택, rpiboot.exe 경로 지정 (자동 저장됨)
+1. CM 모듈(CM3+/CM4) 선택 (rpiboot.exe는 번들 상대경로를 자동 참조하므로 지정 불필요)
 2. "RPIBOOT 시작" 클릭 → 장비가 USB 마스 스토리지로 부팅
-3. 백그라운드 감시 스레드가 새 이동식 드라이브를 감지하는 즉시 핸들을 점유해
-   AutoPlay 팝업이 뜨기 전에 선점 (100% 보장은 아니며 타이밍 의존)
+   (CM4는 `-d mass-storage-gadget64` 옵션으로 부팅)
+3. `IQueryCancelAutoPlay` 등록으로 AutoPlay 팝업을 사전 차단 + 백그라운드
+   감시 스레드가 새 이동식 드라이브를 감지
 4. 물리 디스크 정보(모델/용량)가 화면에 표시되면 이미지 파일 선택
 5. "이미지 기록 시작" → 확인창 → Win32DiskImager와 동일한 방식(락 → 언마운트
-   → raw 섹터 쓰기)으로 기록
+   → raw 섹터 쓰기 → flush)으로 기록 → **완료 팝업**
 
 ## 알려진 제한 사항 / TODO
 
@@ -90,18 +128,23 @@ python main.py
 
 ```
 .
-├── setup.bat             # 초기 설정 스크립트 (자동으로 rpiboot 클론/빌드)
+├── setup.bat             # 초기 설정 (usbboot 클론 + 공식 설치 프로그램 실행)
 └── cm_updater/
     ├── main.py              # GUI 진입점
     ├── rpiboot_wrapper.py    # rpiboot.exe 서브프로세스 래퍼
     ├── autoplay_guard.py     # 이동식 드라이브 감지 + 선점(AutoPlay 억제)
     ├── disk_imager.py        # raw 이미지 기록/읽기 (Win32DiskImager 방식)
-    ├── config.py             # 설정 저장/로드 (CM 모듈 선택 등)
+    ├── config.py             # 설정 저장/로드 + rpiboot.exe 상대경로 정의
     ├── requirements.txt      # Python 패키지 의존성
-    ├── bin/                  # (setup.bat 실행 후 생성)
-    │   └── usbboot/          # rpiboot 저장소 (클론된 후 빌드됨)
-    │       └── build/
-    │           └── Release/
-    │               └── rpiboot.exe
+    ├── rpiboot/              # (setup.bat 실행 후 생성) 번들된 rpiboot 런타임
+    │   ├── rpiboot.exe       #   ← 프로그램이 참조하는 상대경로
+    │   ├── cygwin1.dll
+    │   ├── msd/              #   부트파일
+    │   └── ...
+    ├── bin/                  # (setup.bat 실행 후 생성) usbboot 클론(설치 소스)
+    │   └── usbboot/
     └── README.md
+
+# 프로그램이 참조하는 rpiboot.exe 상대 경로 (main.py 기준):
+#   cm_updater/rpiboot/rpiboot.exe
 ```

@@ -32,5 +32,9 @@ wheels/
 Thumbs.db
 
 # CM Updater specific
-cm_updater/bin/         # rpiboot 클론/빌드 결과물 (setup.bat 실행 후 자동 생성)
-.cm_updater/            # 프로그램 설정 파일 (사용자 홈 디렉토리에 생성)
+# rpiboot 클론/빌드 결과물 (setup.bat 실행 후 자동 생성)
+cm_updater/bin/
+# 프로그램 설정 파일 (사용자 홈 디렉토리에 생성)
+.cm_updater/
+# 임시 로그
+setup_log.txt

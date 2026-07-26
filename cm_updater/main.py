@@ -13,6 +13,9 @@ CM3+/CM4 시스템 업데이트 통합 GUI 프로그램
 필요 패키지:
   pip install pywin32 wmi
 """
+import ctypes
+import os
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -21,6 +24,38 @@ import config
 import disk_imager
 import rpiboot_wrapper
 from autoplay_guard import DriveWatcher
+from autoplay_suppressor import AutoPlaySuppressor
+
+
+def is_admin() -> bool:
+    """현재 프로세스가 관리자 권한인지 확인."""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def relaunch_as_admin() -> bool:
+    r"""UAC를 띄워 자기 자신을 관리자 권한으로 다시 실행한다.
+
+    물리 디스크 raw 쓰기(\\.\PhysicalDriveN)와 볼륨 잠금에는 관리자 권한이
+    필수다. 성공적으로 elevated 프로세스를 띄웠으면 True(호출자는 종료해야
+    함), 사용자가 UAC를 취소하는 등 실패하면 False를 반환한다.
+    """
+    if getattr(sys, "frozen", False):
+        exe, params = sys.executable, ""
+    else:
+        # python.exe로 이 스크립트를 다시 실행
+        exe = sys.executable
+        params = " ".join(f'"{a}"' for a in sys.argv)
+    try:
+        # ShellExecuteW: 반환값 > 32 이면 성공
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", exe, params, None, 1
+        )
+        return ret > 32
+    except Exception:
+        return False
 
 
 class CMUpdaterApp:
@@ -37,7 +72,23 @@ class CMUpdaterApp:
         self.selected_image_path = tk.StringVar(value=self.cfg.get("last_image_path", ""))
         self.selected_disk = None  # disk_imager.DiskInfo
 
+        # AutoPlay 팝업 억제: 앱이 떠 있는 동안 IQueryCancelAutoPlay를 등록해
+        # 셸이 팝업을 띄우기 전에 취소시킨다.
+        self.autoplay_suppressor = AutoPlaySuppressor()
+        self.autoplay_suppressor.start()
+
         self._build_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        # 종료 시 AutoPlay 억제/감시 스레드 정리
+        try:
+            self.autoplay_suppressor.stop()
+        except Exception:
+            pass
+        if self.drive_watcher:
+            self.drive_watcher.stop()
+        self.root.destroy()
 
     # ---------------------------------------------------------------- UI 구성
     def _build_ui(self):
@@ -56,14 +107,14 @@ class CMUpdaterApp:
         cm_combo.grid(row=0, column=1, sticky="w", padx=6, pady=4)
         cm_combo.bind("<<ComboboxSelected>>", lambda e: self._save_cm_module())
 
-        ttk.Label(frame_top, text="rpiboot.exe 경로:").grid(row=1, column=0, sticky="w", padx=6, pady=4)
-        self.rpiboot_path_var = tk.StringVar(value=self.cfg.get("rpiboot_path", ""))
-        ttk.Entry(frame_top, textvariable=self.rpiboot_path_var, width=45).grid(
-            row=1, column=1, sticky="w", padx=6, pady=4
+        ttk.Label(frame_top, text="rpiboot.exe:").grid(row=1, column=0, sticky="w", padx=6, pady=4)
+        exists = os.path.isfile(config.RPIBOOT_EXE)
+        status = "설치됨" if exists else "없음 - setup.bat을 먼저 실행하세요"
+        color = "green" if exists else "red"
+        self.lbl_rpiboot_status = ttk.Label(
+            frame_top, text=f"{status}\n{config.RPIBOOT_EXE}", foreground=color, justify="left"
         )
-        ttk.Button(frame_top, text="찾기...", command=self._browse_rpiboot).grid(
-            row=1, column=2, sticky="w", padx=6, pady=4
-        )
+        self.lbl_rpiboot_status.grid(row=1, column=1, columnspan=2, sticky="w", padx=6, pady=4)
 
         # 2) 부팅 실행
         frame_boot = ttk.LabelFrame(self.root, text="2. USB 부팅 실행")
@@ -110,15 +161,6 @@ class CMUpdaterApp:
         self.cfg["cm_module"] = self.cm_module_var.get()
         config.save_config(self.cfg)
 
-    def _browse_rpiboot(self):
-        path = filedialog.askopenfilename(
-            title="rpiboot.exe 선택", filetypes=[("실행 파일", "*.exe")]
-        )
-        if path:
-            self.rpiboot_path_var.set(path)
-            self.cfg["rpiboot_path"] = path
-            config.save_config(self.cfg)
-
     def _browse_image(self):
         path = filedialog.askopenfilename(
             title="기록할 이미지 파일 선택",
@@ -138,9 +180,14 @@ class CMUpdaterApp:
 
     # ------------------------------------------------------------ 부팅 실행
     def _start_boot(self):
-        rpiboot_path = self.rpiboot_path_var.get().strip()
-        if not rpiboot_path:
-            messagebox.showwarning("경고", "rpiboot.exe 경로를 먼저 지정하세요.")
+        rpiboot_path = config.RPIBOOT_EXE
+        if not os.path.isfile(rpiboot_path):
+            messagebox.showwarning(
+                "경고",
+                "rpiboot.exe가 없습니다.\n"
+                "저장소 루트에서 setup.bat을 먼저 실행해 빌드하세요.\n\n"
+                f"기대 위치: {rpiboot_path}",
+            )
             return
 
         self.btn_boot.configure(state="disabled")
@@ -167,7 +214,7 @@ class CMUpdaterApp:
         if not result.success:
             messagebox.showerror("부팅 실패", result.message)
 
-    # ---------------------------------------------------- 드라이브 감시/점유
+    # ---------------------------------------------------- 드라이브 감시
     def _start_drive_watch(self):
         if self.watcher_thread and self.watcher_thread.is_alive():
             return  # 이미 감시 중
@@ -175,17 +222,26 @@ class CMUpdaterApp:
         self.drive_watcher = DriveWatcher(poll_interval=0.3)
 
         def on_new_drive(letter: str):
-            self.root.after(0, self._log, f"새 이동식 드라이브 감지 및 점유: {letter}")
-            self.root.after(0, self._refresh_disk_info)
+            # AutoPlay 억제는 AutoPlaySuppressor가 담당하므로 여기선 감지만 한다.
+            self.root.after(0, self._log, f"새 이동식 드라이브 감지: {letter}")
+            self.root.after(0, self._refresh_disk_info, letter)
 
         self.watcher_thread = threading.Thread(
             target=self.drive_watcher.start, args=(on_new_drive,), daemon=True
         )
         self.watcher_thread.start()
 
-    def _refresh_disk_info(self):
-        """DriveWatcher가 점유한 드라이브를 물리 디스크 정보와 매칭해 표시."""
-        letter = self.drive_watcher.held_drive_letter if self.drive_watcher else None
+    def _refresh_disk_info(self, letter: str | None = None):
+        """감지된 이동식 드라이브를 물리 디스크 정보와 매칭해 표시.
+
+        점유(AutoPlay 억제)는 부가 기능이므로 실패해도 진행할 수 있어야 한다.
+        따라서 점유 성공 여부와 무관하게 '감지된' 드라이브를 기준으로 삼는다.
+        """
+        if not letter and self.drive_watcher:
+            letter = (
+                self.drive_watcher.detected_drive_letter
+                or self.drive_watcher.held_drive_letter
+            )
         if not letter:
             return
 
@@ -204,7 +260,7 @@ class CMUpdaterApp:
             )
             self.btn_write.configure(state="normal")
         else:
-            self.lbl_disk_info.configure(text=f"드라이브 {letter} 점유됨 (물리 디스크 매칭 대기 중)")
+            self.lbl_disk_info.configure(text=f"드라이브 {letter} 감지됨 (물리 디스크 매칭 대기 중)")
 
     # ------------------------------------------------------------ 이미지 기록
     def _start_write(self):
@@ -256,14 +312,35 @@ class CMUpdaterApp:
 
     def _on_write_done(self, success, message):
         self.btn_write.configure(state="normal")
-        self.lbl_write_status.configure(text=message)
         if success:
-            messagebox.showinfo("완료", message)
+            self.progress["value"] = 100
+            self.lbl_write_status.configure(text=f"✅ {message}")
+            self._log(f"[완료] {message}")
+            messagebox.showinfo("완료!", f"이미지 기록이 완료되었습니다!\n\n{message}")
         else:
+            self.lbl_write_status.configure(text=f"❌ {message}")
+            self._log(f"[실패] {message}")
             messagebox.showerror("실패", message)
 
 
 def main():
+    # 관리자 권한이 아니면 UAC로 재실행 시도 (raw 디스크 쓰기에 필수).
+    if not is_admin():
+        if relaunch_as_admin():
+            return  # elevated 프로세스가 이어받음. 현재(비권한) 프로세스는 종료.
+        # UAC 취소 등으로 승격 실패: 경고만 하고 계속 실행(부팅/감지는 가능,
+        # 이미지 기록 단계에서 '액세스 거부'가 날 수 있음).
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showwarning(
+            "관리자 권한 필요",
+            "관리자 권한으로 실행되지 않았습니다.\n"
+            "부팅과 디스크 감지는 가능하지만, 이미지 기록 단계에서\n"
+            "'액세스가 거부되었습니다' 오류가 발생할 수 있습니다.\n\n"
+            "확실히 하려면 프로그램을 관리자 권한으로 다시 실행하세요.",
+        )
+        root.destroy()
+
     root = tk.Tk()
     app = CMUpdaterApp(root)
     root.mainloop()
